@@ -273,4 +273,351 @@ How you achieve this will depend on your IDE, but with JetBrains IDE's like PyCh
 
 ![Pycharm Run Config - Environment Vars](https://github.com/museadmin/common-images/blob/master/lambda_jig/run-config-environment-vars.png)
 
+these will then be exported into the session every time you run the config in normal or debug mode from the toolbar:
 
+![Pycharm Run Config - Selector](https://github.com/museadmin/common-images/blob/master/lambda_jig/run-profile-selector.png)
+
+#### Tech Tip:
+
+It's a pain that the default timeout for a role in AWS is one hour. That soon flies by and constantly updating the run config with new tokens gets old really fast. To avoid this you can extend the timeout in the IAM dashboard for the role you are using:
+
+![AWS Session Timeout](https://github.com/museadmin/common-images/blob/master/lambda_jig/aws-max-session-duration.png)
+
+Then in your ~/.aws/config file set the max duration for the role:
+
+```
+[profile ds-sandbox]
+duration_seconds=28800
+source_profile=master
+region=eu-west-2
+role_arn=arn:aws:iam::nnnnnnnnnnnnnn:role/SANDBOX-NONPROD-ACCOUNT-ADMIN-ROLE
+mfa_serial=arn:aws:iam::nnnnnnnnnnnnnn:mfa/bradley.atkins@bjss.com
+```
+
+Now you can work on the lambda for 8 hours straight without interruption, like a real coder... 
+
+---
+
+# The Lambda Function
+
+The lambda function contains the actual code that will run. 
+
+```
+"""
+A Lambda that can be run / debugged locally while developing
+in an IDE
+"""
+from __future__ import print_function
+import boto3
+
+
+def use_sdk():
+    """
+    Describe any ec2 volumes in the target environment to prove
+    we can use the boto3 SDK from within the lambda handler.
+    Authentication is achieved by setting the AWS credentials in a run config:
+    AWS_SESSION_TOKEN=
+    AWS_SECRET_ACCESS_KEY=
+    AWS_ACCESS_KEY_ID=
+    """
+    print('VOLUMES -------------------------------------')
+    ec2 = boto3.client('ec2')
+    for volume in ec2.describe_volumes()['Volumes']:
+        print(f"Volume found: {volume['VolumeId']}")
+
+
+def logging(context):
+    """
+    Use the context log() method instead of printing directly
+    :param context: class
+    :return:
+    """
+    print('LOGGING -------------------------------------')
+    print("INFO: Logging from inside the lambda_handler")
+    context.log('INFO: Using the context logger method')
+    print('\n')
+
+
+def show_context(context):
+    """
+    Print out the public methods and object type of the context
+    :param context: class
+    """
+    print('CONTEXT -------------------------------------')
+    print(f'Context is object of type ({type(context)})')
+    methods = [method_name for method_name in dir(context)
+               if callable(getattr(context, method_name))]
+    for method in methods:
+        print(f'Context method: {method}')
+
+    for attr in context.__dict__:
+        print(f'Context property ({attr})')
+    print('\n')
+
+
+def show_event(event):
+    """
+    Print out the public methods and object type of the event
+    :param event: dict
+    """
+    print('EVENT ---------------------------------------')
+    print(f'Event is an object of type ({type(event)})')
+    methods = [method_name for method_name in dir(event)
+               if callable(getattr(event, method_name))]
+    for method in methods:
+        print(f'Event method: {method}')
+    print('\n')
+
+
+def lambda_handler(event, context):
+    """
+    The Lambda Handler called by AWS or the simulator.
+
+    This function is the entry point for your Lambda Code
+
+    :param event: dict passed by the triggering event
+    :param context: Get metadata about this function, see -
+        https://docs.aws.amazon.com/lambda/latest/dg/python-context-object.html
+    :return: Whatever it is you want to return from your Lambda
+    """
+
+    # Print out the event and context attributes and methods
+    show_event(event)
+    show_context(context)
+    logging(context)
+    use_sdk()
+
+    print('\nRESULT -------------------------------------')
+
+    return event.get("key1")
+
+
+# Everything in __main__ block is ignored by AWS as it is only
+# called when run from the command line.
+if __name__ == "__main__":
+
+    # Imported here to prevent import from within AWS lambda
+    import mock_context
+    import mock_event
+
+    # Create an event and context mock
+    te = mock_event.event
+    tc = mock_context.MockContext()
+
+    # Wrap the call to the lambda in a print statement
+    print(f'Lambda result is: {lambda_handler(te, tc)}')
+```
+
+### Running from within the IDE
+
+You can run or debug from within the lambda file by clicking on the green arrow in the gutter next to the __main__ block.
+
+Note that the prompt to run 'lambda_handler' refers to the name of the run config, not the function:
+
+![Pycharm - Run Debug Selector](https://github.com/museadmin/common-images/blob/master/lambda_jig/run-debug.png)
+
+If you went down the route of implementing the AWS SAM library, then you can also run it by clicking on the lambda symbol in the gutter and using the context menu:
+
+![Run the AWS Lambda via SAM](https://github.com/museadmin/common-images/blob/master/lambda_jig/run-debug-lambda.png)
+
+But as discussed, that's beyond the scope of this post.
+
+---
+
+# Unit tests
+
+You can add unit tests for the lambda, if appropriate, using the python unit test library:
+
+```
+import unittest
+import mock_context
+import mock_event
+import lambda_function
+
+
+class TestStringMethods(unittest.TestCase):
+    """
+    Example unit test framework asserts against the context simulator
+    """
+    def setUp(self):
+        self.cntxt = mock_context.MockContext()
+        self.event = mock_event.event
+        self.ver = self.cntxt.function_version
+        self.lambda_function = lambda_function
+
+    def test_function_name(self):
+        self.assertEqual(self.cntxt.function_name, 'lambda_handler')
+
+    def test_function_version(self):
+        self.assertEqual(self.ver, 1)
+
+    def test_invoked_function_arn(self):
+        self.assertEqual(
+            self.cntxt.invoked_function_arn,
+            f'arn:aws:lambda:eu-west-2:410954063198:function:lambda_handler:{self.ver}'
+        )
+
+    def test_lambda(self):
+        self.assertEqual(
+            self.lambda_function.lambda_handler(self.event, self.cntxt),
+            'value1'
+        )
+
+
+if __name__ == '__main__':
+    unittest.main()
+```
+
+---
+
+## Using the home grown solution
+
+As I mentioned earlier, the plugin can be a little buggy and complex to setup for local running. When I first came to use it in earnest, AWS rolled out a broken version and I had to look for another solution to building and deploying the lambda function. Looking under the hood at what the AWS plugin is doing, it became apparent that you could do the same thing with a simple Makefile:
+
+```
+make tasks
+        ---------------------------------------
+        Lambda Template Default Make Task List:
+        ---------------------------------------
+        build: Delete existing local Lambda package and build new one.
+        clean: Delete existing local Lambda package.
+        deliver_nonprod: Deliver the lambda handler and zip to ../nonprod dir
+        deliver_prod: Deliver the lambda handler and zip to ../prod dir
+        install: Create a Python3 virtual environment.
+        lambda_delete: Delete the Lambda from the AWS account.
+        lambda_deploy: Deploy the Lambda to the AWS account.
+        lambda_get_function_configuration: retrieve the configuration from AWS.
+        lambda_update_function_code: Update just the code on AWS, not the configuration.
+        tasks: Display this list of tasks.
+        test: Run the unit tests
+        ---------------------------------------
+```
+
+The makefile takes care of:
+
+**Deploying:**
+* Deploy the lambda to AWS account
+* Delete the lambda on the remote AWS account
+* Retrieve the function configuration
+* Update the code on the AWS account without affecting the config
+
+**Local Build:**
+* Copy the lambda dependencies to a packaging directory and create the zip archive expected by AWS
+* Delete the above
+
+**Test:**
+* Run your unit tests
+
+**Delivery:**
+* In our project we deliver the finished lambda and its dependencies into our SCN repository as a copy of the lambda and a zipped archive of the lambda and its dependencies. This is achieved by the deliver_* tasks when code complete. You can alter this code to suite your own repo.
+
+### The Makefile
+
+The make file will call out to the AWS CLI assuming it is installed and you have exported your session credentials into the current shell.
+
+```
+# Name the lambda will be known as in AWS. If you change it then
+# change the lambda function file to match
+PROJECT = lambda_function
+#  If changing this handler name then change the handler
+# function name to match. You shouldn't need to though.
+FUNCTION = lambda_handler
+# Set the runtime
+RUNTIME = 'python3.7'
+
+# ------------- ARN of execution role -------------
+LAMBDA_ROLE = arn:aws:iam::nnnnnnnnnnnnn:role/lambda-role
+
+# ------------- Basic settings -------------
+# Description as appears in AWS
+DESCRIPTION = "My Demo Description"
+# Region to deploy lambda
+AWS_REGION = eu-west-2
+# Memory to allocate to lambda
+MEMORY = 128
+# Timeout in seconds
+TIMEOUT = 15
+
+# ------------- Local directories for development -------------
+NONPROD = ../../nonprod
+PACKAGE = ./package
+PACKAGE_TMP = ./package/tmp
+PROD = ../../prod
+
+
+# Tasks
+build: clean build_package_tmp zip
+
+build_package_tmp:
+   mkdir -p $(PACKAGE_TMP)
+   pip freeze > requirements.txt
+   pip install -r requirements.txt -t $(PACKAGE_TMP)
+   cp -a ./src/* $(PACKAGE_TMP)
+
+clean:
+   rm -rf ./package/*
+
+# Copy the lambda handler and zip archive to our non prod directory
+deliver_nonprod:
+   cp $(PACKAGE_TMP)/$(PROJECT).py $(NONPROD)
+   cp $(PACKAGE)/$(PROJECT).zip $(NONPROD)
+
+# Copy the lambda handler and zip archive to our prod directory
+deliver_prod:
+   cp $(PACKAGE_TMP)/$(PROJECT).py $(PROD)
+   cp $(PACKAGE)/$(PROJECT).zip $(PROD)
+
+# Delete the Lambda from the AWS account
+lambda_delete:
+   aws lambda delete-function \
+      --region $(AWS_REGION) \
+      --function-name $(FUNCTION)
+
+# Deploy the Lambda to the AWS account
+lambda_deploy:
+   aws lambda create-function \
+       --description $(DESCRIPTION) \
+      --region $(AWS_REGION) \
+      --function-name $(FUNCTION) \
+      --zip-file fileb://./package/$(PROJECT).zip \
+      --role $(LAMBDA_ROLE) \
+      --handler $(PROJECT).$(FUNCTION) \
+      --runtime $(RUNTIME) \
+      --timeout $(TIMEOUT) \
+      --memory-size $(MEMORY)
+
+# Retrieve the configuration from AWS
+lambda_get_function_configuration:
+   aws lambda get-function-configuration \
+      --function-name $(FUNCTION)
+
+# Update just the code on AWS, not the configuration
+lambda_update_function_code:
+   aws lambda update-function-code \
+      --function-name $(FUNCTION) \
+      --zip-file fileb://./package/$(PROJECT).zip
+
+tasks:
+   @echo "    ---------------------------------------"
+   @echo "    Lambda Template Default Make Task List:"
+   @echo "    ---------------------------------------"
+   @echo "    build: Delete existing local Lambda package and build new one."
+   @echo "    clean: Delete existing local Lambda package."
+   @echo "    deliver_nonprod: Deliver the lambda handler and zip to ../nonprod dir"
+   @echo "    deliver_prod: Deliver the lambda handler and zip to ../prod dir"
+   @echo "    lambda_delete: Delete the Lambda from the AWS account."
+   @echo "    lambda_deploy: Deploy the Lambda to the AWS account."
+   @echo "    lambda_get_function_configuration: Retrieve the configuration from AWS."
+   @echo "    lambda_update_function_code: Update just the code on AWS, not the configuration."
+   @echo "    tasks: Display this list of tasks."
+   @echo "    test: Run the unit tests"
+   @echo "    ---------------------------------------"
+
+test:
+   python src/test_lambda.py
+
+zip:
+   cd $(PACKAGE_TMP) && zip -r ../$(PROJECT).zip .
+```
+
+Hopefully you will find this as useful as I do...
